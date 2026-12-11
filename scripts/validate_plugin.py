@@ -52,10 +52,12 @@ REQUIRED = [
     ".codex-plugin/plugin.json",
     "hooks/hooks.json",
     "hooks/respire.py",
+    "hooks/respire_runtime.py",
     "hooks/respire.config.example.json",
     ".claude-plugin/marketplace.json",
     "skills/respire/SKILL.md",
     "tests/test_hooks.sh",
+    "tests/test_ci.py",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -114,12 +116,13 @@ if hooks_cfg:
                     fail(f"{ev}: timeout must be positive")
     ok("hooks.json shape")
 
-# main script compiles and the iron rules hold (fail-open always exits 0)
-try:
-    py_compile.compile(os.path.join(ROOT, "hooks/respire.py"), doraise=True)
-    ok("respire.py compiles")
-except Exception as e:
-    fail(f"respire.py compile: {e}")
+# Both hook modules must ship and compile; guidance keeps exit 0.
+for rel in ("hooks/respire.py", "hooks/respire_runtime.py"):
+    try:
+        py_compile.compile(os.path.join(ROOT, rel), doraise=True)
+        ok(f"{rel} compiles")
+    except Exception as e:
+        fail(f"{rel} compile: {e}")
 src = read_text("hooks/respire.py")
 if src and "sys.exit(0)" not in src:
     fail("respire.py must keep fail-open exit 0")

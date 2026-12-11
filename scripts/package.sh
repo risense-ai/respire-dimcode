@@ -15,13 +15,15 @@ STAMP="$(date +%Y%m%d)"
 OUT="dist/respire-${VER}-${STAMP}.zip"
 
 mkdir -p dist
+[ -s hooks/respire_runtime.py ]
 rm -f "$OUT"
 
 zip -r "$OUT" \
   .codex-plugin .claude-plugin .gitignore CHANGELOG.md LICENSE README.md \
   assets hooks scripts skills tests \
-  -x 'hooks/__pycache__/*' 'hooks/__pycache__/' \
+  -x '*/__pycache__/*' '*/__pycache__/' \
   -x 'hooks/hook.log' 'hooks/.nudge_counter' \
+  -x 'hooks/.latch_*' 'hooks/st_*' \
   -x '*.DS_Store' '*.pyc' >/dev/null
 
 printf '%s\n' "$REV" | zip -z "$OUT" >/dev/null
