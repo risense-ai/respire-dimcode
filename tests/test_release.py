@@ -14,15 +14,15 @@ spec.loader.exec_module(release)
 SHA = '9aaebe6113c20c56cc10b17745a93d265ce30ad5'
 
 
-def package(version='0.5.6', comment=SHA, extra=None):
+def package(version='0.5.6', comment=SHA, extra=None, newline='\n'):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
         archive.comment = comment.encode()
         archive.writestr('.claude-plugin/marketplace.json', json.dumps({
             'plugins':[{'name':'respire','version':version,'source':'./'}]}))
         archive.writestr('.codex-plugin/plugin.json', json.dumps({'name':'respire','version':version}))
-        archive.writestr('hooks/respire.py', 'VERSION = "' + version + '"\n')
-        for name in ('hooks/hooks.json', 'README.md', 'LICENSE', 'skills/respire/SKILL.md'):
+        archive.writestr('hooks/respire.py', 'VERSION = "' + version + '"' + newline)
+        for name in ('hooks/hooks.json', 'hooks/respire_runtime.py', 'README.md', 'LICENSE', 'skills/respire/SKILL.md'):
             archive.writestr(name, '{}')
         if extra:
             # ZipInfo's constructor normalizes backslashes on Windows. Set the
@@ -39,7 +39,8 @@ class ReleasePolicy(unittest.TestCase):
         self.assertEqual(release.archive_name('0.5.6', 0), 'respire-0.5.6-19700101.zip')
 
     def test_valid_exact_archive(self):
-        release.verify_zip(package(), '0.5.6', SHA)
+        for newline in ('\n', '\r\n'):
+            release.verify_zip(package(newline=newline), '0.5.6', SHA)
 
     def test_wrong_version_or_commit_is_rejected(self):
         for data in (package('0.0.0'), package(comment='a' * 40)):
