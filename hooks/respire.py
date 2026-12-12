@@ -208,7 +208,11 @@ Read GET /v1/prompt and GET /v1/agent-config, POST /v1/memories/candidates, then
 Create a new important record ONLY AFTER reading the full body of a real, relevant parent; inspect GET /v1/taxonomy and pass parent_id. Without one keep it pending and explain. DO NOT guess, force, clear a parent, or downgrade important facts to trivial.
 Use RuntimeClient with /v1/*, one matter per record and a subject + action + result title. Use literal engine-policy body markers. Confirm only a valid receipt, then compare the written id and every submitted field through GET /v1/memories/{id}. DO NOT retry automatically or claim success for an unknown result; check GET /v1/memories/receipts/{operationId} read-only. Read-only, paused and disabled policies still apply."""
 
-STORE_NUDGE = "Memory check (automatic, once): store new facts, decisions, agreements, lessons or pitfalls before finishing. " + STORE_PENDING + " With no new facts, end without repeating the answer."
+STORE_NUDGE = """Memory check (automatic, once): store new facts, decisions, agreements, lessons or pitfalls before finishing.
+Read GET /v1/prompt and GET /v1/agent-config, POST /v1/memories/candidates, then GET /v1/memories/{id} for every same-subject candidate BEFORE deciding. Evaluate update > merge > attach > new; DO NOT create duplicate siblings or leave candidates unresolved.
+Create a new important record ONLY AFTER reading the full body of a real, relevant parent; inspect GET /v1/taxonomy and pass parent_id. Without one keep it pending and explain. DO NOT guess, force, clear a parent, or downgrade important facts to trivial.
+Use RuntimeClient with /v1/*, one matter per record and a subject + action + result title. Use literal engine-policy body markers. Confirm only a valid receipt, then compare the written id and every submitted field through GET /v1/memories/{id}. DO NOT retry automatically or claim success for an unknown result; check GET /v1/memories/receipts/{operationId} read-only. Read-only, paused and disabled policies still apply.
+With no new facts, end without repeating the answer."""
 
 
 def on_stop(data: dict, cfg: dict, engine) -> str:
@@ -420,15 +424,21 @@ def _memory_writes(command: str) -> list:
         values = [token[0] for token in words]
         first = values[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
         joined = " ".join(values)
+        legacy_write = re.search(r"\brsrs(?:\.(?:exe|cmd|ps1))?\b", joined, re.I) and re.search(
+            r"\b(?:remember|update|attach|extract|forget|restore)\b", joined, re.I)
+        if not legacy_write and not re.search(
+                r"/v1\b.*memories\b|/v1/[^\s]*[{}\[\]]|\b15169\b|\bRSRS_", unquote(joined), re.I | re.S):
+            continue
         if any(token[1] or token[2] for token in words) or re.search(r"%[^%\s]+%", joined):
             raise ValueError("dynamic shell request")
-        if first in ("echo", "printf", "write-output"):
+        git_command = (next((value for value in values[1:] if not value.startswith("-")), "")
+                       if first == "git" else "")
+        if first in ("echo", "printf", "write-output") or git_command == "commit":
             continue
         inspectors = ("rg", "grep", "cat", "head", "tail", "less", "ls", "find")
         executing_options = {"rg": ("--pre",), "find": ("-exec", "-ok", "-delete"),
                              "git": ("-O", "--open-files-in-pager"), "less": ("+", "-+")}
-        if first in inspectors or (first == "git" and next(
-                (value for value in values[1:] if not value.startswith("-")), "") == "grep"):
+        if first in inspectors or git_command == "grep":
             if any(value.startswith(executing_options.get(first, ())) for value in values[1:]):
                 raise ValueError("executing inspector option")
             continue
@@ -437,8 +447,7 @@ def _memory_writes(command: str) -> list:
                 r"-(?:[a-z]*c|command|encodedcommand|e)|--eval(?:=.*)?|/[ck]", value, re.I)
                 for value in values[1:]):
             raise ValueError("opaque inline script")
-        if re.search(r"\brsrs(?:\.(?:exe|cmd|ps1))?\b", joined, re.I) and re.search(
-                r"\b(?:remember|update|attach|extract|forget|restore)\b", joined, re.I):
+        if legacy_write:
             raise ValueError("legacy memory writes are unsupported")
         if not re.search(r"/v1/[^\s]*(?:memories\b|[{}\[\]])", unquote(joined), re.I):
             continue

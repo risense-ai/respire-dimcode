@@ -247,6 +247,19 @@ class RuntimeHooks(RuntimeFixture):
                 self.assertIn(text, output)
         self.assertEqual(self.calls, [])
 
+    def test_stop_nudge_is_independent_of_store_prefix(self):
+        output = json.loads(self.call(event='Stop'))
+        self.assertEqual(output['decision'], 'block')
+        reason = output['reason']
+        for text in ('Memory check (automatic, once)', 'store new facts', '/v1/prompt', '/v1/agent-config',
+                     'update > merge > attach > new', 'DO NOT retry automatically',
+                     'With no new facts, end without repeating the answer.'):
+            self.assertIn(text, reason)
+        for text in ('store pending', 'Nothing was written', 'This prefix', 'memory storage ONLY',
+                     'DO NOT execute engineering tasks'):
+            self.assertNotIn(text, reason)
+        self.assertEqual(self.calls, [])
+
     def test_skips_and_skill_prefix(self):
         for prompt in ('', 'k', '/nomem recall this', '#nomem recall this'):
             self.assertEqual(self.call(prompt), '')
@@ -440,21 +453,23 @@ class WriteGuard(RuntimeFixture):
         self.assertEqual(self.calls, [])
 
     def test_dynamic_requests_are_denied_without_literal_memory_route(self):
-        for command in ('curl -XPOST "$URL" -d "{}"',
-                        'curl.exe -XPOST "$b/$m" -d "{}"',
-                        'C:/tools/curl.exe -XPOST %b%%m% -d "{}"',
-                        'wget --method=POST "$URL"',
-                        'wget.exe --method=POST %b%%m%',
-                        'bash -lc \'curl -XPOST "$b/$m" -d "{}"\'',
-                        'sh -c \'wget --method=POST "$URL"\'',
-                        'cmd.exe /c "curl -XPOST %b%%m% -d {}"',
-                        'powershell.exe -Command \'Invoke-RestMethod -Method Post $URL\'',
+        for command in ('curl -XPOST "$RSRS_URL" -d "{}"',
+                        'curl.exe -XPOST "$RSRS_BASE/$m" -d "{}"',
+                        'C:/tools/curl.exe -XPOST %RSRS_BASE%%m% -d "{}"',
+                        'wget --method=POST "$RSRS_URL"',
+                        'wget.exe --method=POST %RSRS_BASE%%m%',
+                        'bash -lc \'curl -XPOST "$RSRS_BASE/$m" -d "{}"\'',
+                        'sh -c \'wget --method=POST "$RSRS_URL"\'',
+                        'cmd.exe /c "curl -XPOST %RSRS_BASE%%m% -d {}"',
+                        'powershell.exe -Command \'Invoke-RestMethod -Method Post $RSRS_URL\'',
+                        'curl -XPOST "http://127.0.0.1:15169/$m" -d "{}"',
                         'python -c \'import urllib.request; u="http://127.0.0.1:15169"; '
                         'urllib.request.urlopen(u + "/v1/" + "memories", data=b"{}")\'',
-                        'node --eval \'fetch(process.env.URL, {method: "POST"})\'',
-                        'echo "$(curl -XPOST "$URL" -d "{}")"',
-                        'rg "$(curl -XPOST "$URL" -d "{}")" README.md',
-                        'rg.exe --pre helper.py README.md'):
+                        'node --eval \'fetch("http://localhost" + "/v1/" + "memories", {method: "POST"})\'',
+                        'node --eval \'fetch(process.env.RSRS_URL, {method: "POST"})\'',
+                        'echo "$(curl -XPOST "$RSRS_URL" -d "{}")"',
+                        'rg "$(curl -XPOST "$RSRS_URL" -d "{}")" README.md',
+                        'rg.exe --pre helper.py RSRS_RPC_PORT README.md'):
             with self.subTest(command=command):
                 self.assertNotIn('/v1/memories', command)
                 self.assert_denied(self.guard(command))
@@ -463,7 +478,15 @@ class WriteGuard(RuntimeFixture):
     def test_literal_nonmemory_commands_are_allowed(self):
         for command in ('curl https://example.invalid/health',
                         'wget https://example.invalid/file.txt',
-                        'python -B scripts/validate_plugin.py'):
+                        'python -B scripts/validate_plugin.py',
+                        'python3 -c \'print("/v1/health", {})\''):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard(command), '')
+        self.assertEqual(self.calls, [])
+
+    def test_ordinary_shell_commands_are_allowed(self):
+        for command in ('echo $HOME', 'date +%Y%m%d', "python3 -c 'print(1)'",
+                        "git commit -m 'docs: /v1/memories'"):
             with self.subTest(command=command):
                 self.assertEqual(self.guard(command), '')
         self.assertEqual(self.calls, [])
@@ -472,7 +495,9 @@ class WriteGuard(RuntimeFixture):
         for command in ('echo ok && ' + self.command(), '2>/dev/null ' + self.command(),
                         self.command() + ' >out.log', self.command().replace('curl ', 'curl 2>&1 ')):
             self.assertEqual(self.guard(command), '')
-        self.assert_denied(self.guard(self.command() + '; ' + self.command({'content': 'missing parent', 'expected_scope': SCOPE})))
+        for prefix in (self.command(), "git commit -m 'docs: /v1/memories'", 'echo $HOME'):
+            with self.subTest(prefix=prefix):
+                self.assert_denied(self.guard(prefix + '; ' + self.command({'content': 'missing parent', 'expected_scope': SCOPE})))
         before = list(self.calls)
         for command in ('echo ' + shlex.quote(self.command()), 'printf ok', 'curl ' + self.url + '/v1/memories',
                         self.command({}, path='/v1/memories/recall'), self.command({}, path='/v1/memories/candidates')):
