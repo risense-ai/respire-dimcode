@@ -340,6 +340,7 @@ def _shell_words(command: str) -> list:
 def _curl_request(values: list):
     """Parse one literal curl request, including clustered short flags."""
     method, body, urls, headers = None, None, [], []
+    unsupported = False
     i = 1
     while i < len(values):
         value = values[i]
@@ -351,7 +352,11 @@ def _curl_request(values: list):
                 i += 1
                 continue
             if option not in ("--request", "--header", "--data", "--data-raw", "--data-binary", "--json", "--url"):
-                raise ValueError("unsupported curl option")
+                if option.startswith("--data") or option in ("--form", "--form-string", "--upload-file", "--config", "--next"):
+                    raise ValueError("unsupported curl option")
+                unsupported = True
+                i += 1
+                continue
             if not equal:
                 i += 1
                 argument = values[i]
@@ -366,7 +371,10 @@ def _curl_request(values: list):
                         options.append(("--request", "HEAD"))
                     continue
                 if flag not in "XHd":
-                    raise ValueError("unsupported curl short option")
+                    if flag in "FTK":
+                        raise ValueError("unsupported curl short option")
+                    unsupported = True
+                    continue
                 argument = value[j:]
                 if not argument:
                     i += 1
@@ -391,9 +399,16 @@ def _curl_request(values: list):
                     raise ValueError("nonliteral or repeated curl body")
                 body = argument
         i += 1
+    method = method or ("POST" if body is not None else "GET")
+    if method in ("GET", "HEAD", "OPTIONS"):
+        if body is not None:
+            raise ValueError("curl body with read-only method")
+        return method, urls[0] if urls else "", headers, body
+    if unsupported:
+        raise ValueError("unsupported curl option")
     if len(urls) != 1:
         raise ValueError("one explicit URL required")
-    return method or ("POST" if body is not None else "GET"), urls[0], headers, body
+    return method, urls[0], headers, body
 
 
 def _http_write_intent(command: str) -> bool:
@@ -479,6 +494,13 @@ def _memory_writes(command: str) -> list:
         else:
             segment.append(token)
     writes = []
+    runtime_reference = re.search(r"/v1\b|/memories\b|\b15169\b|\bRSRS_", unquote(command), re.I)
+    interpreters = ("sh", "bash", "dash", "zsh", "ksh", "cmd", "powershell", "pwsh", "node")
+    clients = ("curl", "wget", "http", "https", "fetch", "invoke-restmethod", "invoke-webrequest")
+    wrapper_arguments = {"env": ("-u", "--unset", "-C", "--chdir"), "command": (),
+                         "sudo": ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt"),
+                         "timeout": ("-s", "--signal", "-k", "--kill-after"),
+                         "xargs": ("-n", "--max-args", "-P", "--max-procs", "-I", "--replace", "-d", "--delimiter")}
     for segment in segments:
         words, i = [], 0
         while i < len(segment):
@@ -496,7 +518,23 @@ def _memory_writes(command: str) -> list:
         values = [token[0] for token in words]
         first = values[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
         joined = " ".join(values)
-        if first in ("nc", "ncat", "netcat", "socat", "xargs") and re.search(r"/v1\b", unquote(command), re.I):
+        executor_values, via_xargs = values, False
+        while executor_values:
+            executor = executor_values[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+            if executor not in wrapper_arguments:
+                break
+            via_xargs |= executor == "xargs"
+            offset = 1
+            while offset < len(executor_values) and (executor_values[offset].startswith("-")
+                    or re.match(r"[A-Za-z_][A-Za-z_0-9]*=", executor_values[offset])):
+                offset += 2 if executor_values[offset] in wrapper_arguments[executor] else 1
+            if executor == "timeout":
+                offset += 1  # timeout consumes a duration before the command.
+            executor_values = executor_values[offset:]
+        if runtime_reference and executor_values and (
+                executor in interpreters or executor.startswith("python")
+                or executor in ("nc", "ncat", "netcat", "socat")
+                or via_xargs and executor in clients):
             raise ValueError("opaque Runtime executor")
         legacy_write = re.search(r"\brsrs(?:\.(?:exe|cmd|ps1))?\b", joined, re.I) and re.search(
             r"\b(?:remember|update|attach|extract|forget|restore)\b", joined, re.I)
@@ -521,7 +559,6 @@ def _memory_writes(command: str) -> list:
                     or first == "awk" and any(_awk_executes(value) for value in values[1:])):
                 raise ValueError("executing inspector option")
             continue
-        interpreters = ("sh", "bash", "dash", "zsh", "ksh", "cmd", "powershell", "pwsh", "python", "python3", "node")
         if first in interpreters and any(re.fullmatch(
                 r"-(?:[a-z]*c|command|encodedcommand|e)|--eval(?:=.*)?|/[ck]", value, re.I)
                 for value in values[1:]):

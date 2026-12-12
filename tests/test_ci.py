@@ -307,7 +307,9 @@ class RuntimeHooks(RuntimeFixture):
             self.call('/nomem new request')
             output = self.call(event='Stop', config={'store_nudge_every': 3})
             self.assertEqual(bool(output), index == 2)
+        self.call('/nomem fresh request')
         self.assertEqual(self.call(event='Stop', config={'store_nudge_every': 0}), '')
+        self.assertTrue(self.call(event='Stop'))
         self.assertEqual(self.calls, [])
 
     def test_disabled_config_does_not_disable_write_guard(self):
@@ -462,11 +464,62 @@ class WriteGuard(RuntimeFixture):
         self.assertEqual(self.calls, [])
 
     def test_runtime_route_network_and_executor_sinks_are_denied(self):
-        for sink in ('nc', 'ncat', 'netcat', 'socat', 'xargs'):
+        for sink in ('nc', 'ncat', 'netcat', 'socat'):
             for command in (sink + ' http://127.0.0.1:15169/v1/memories',
                             'printf "POST /v1/memories HTTP/1.1" | ' + sink + ' 127.0.0.1 15169',
                             'echo /v1/memories | cat | ' + sink + ' 127.0.0.1 15169',
                             'printf /v1/health | C:/tools/' + sink + '.exe 127.0.0.1 15169'):
+                with self.subTest(command=command):
+                    self.assert_denied(self.guard(command))
+        self.assertEqual(self.calls, [])
+
+    def test_runtime_scripts_are_detected_across_pipeline_and_wrappers(self):
+        script = 'import urllib.request; urllib.request.urlopen("/v1/memories", data=b"{}")'
+        for executor in ('python', 'python3', 'python3.12', 'node', 'sh', 'bash -s',
+                         'C:/tools/python3.exe'):
+            for wrapper in ('', 'env ', 'env MODE=test command ', 'sudo -u root ',
+                            'timeout -s TERM 5 ', 'env MODE=test sudo timeout 5 '):
+                command = 'printf ' + shlex.quote(script) + ' | ' + wrapper + executor
+                with self.subTest(command=command):
+                    with self.assertRaisesRegex(ValueError, 'opaque Runtime executor'):
+                        hook._memory_writes(command)
+        for command in ('env python3 -c ' + shlex.quote(script),
+                        'printf /v1/health | bash -s', 'printf /memories | node',
+                        'printf 15169 | python3', 'bash -s | cat /v1/memories',
+                        'python3 -c \'print("/v1/health", {})\''):
+            with self.subTest(command=command):
+                self.assert_denied(self.guard(command))
+        self.assertEqual(self.calls, [])
+
+    def test_read_only_curl_options_are_allowed_but_writes_stay_strict(self):
+        for flags in ('-sL', '--compressed', '-IL', '-LXGET', '--compressed -XHEAD',
+                      '-L --request=OPTIONS'):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.guard('curl ' + flags + ' ' + self.url + '/v1/memories'), '')
+        for flags in ('-sLFpayload', '-sLTfile', '--data-urlencode=x=y',
+                      '--data-ascii={}', '--form=x=y', '--upload-file=file'):
+            with self.subTest(flags=flags):
+                self.assert_denied(self.guard('curl ' + flags + ' ' + self.url + '/v1/memories'))
+        for flags in ('-L', '--compressed'):
+            for method in ('GET', 'HEAD', 'OPTIONS', 'POST', 'DELETE'):
+                with self.subTest(flags=flags, method=method):
+                    self.assert_denied(self.guard(self.command(method=method, flags=flags)))
+        self.assertEqual(self.calls, [])
+
+    def test_xargs_inspection_is_allowed_but_write_clients_are_denied(self):
+        for command in ('rg /v1/memories | xargs wc -l',
+                        'rg /v1/memories | env xargs -r -n 1 wc -l',
+                        'rg /v1/memories | xargs -I{} wc -l {}',
+                        'printf /v1/memories | xargs echo',
+                        'echo /v1/memories | xargs',
+                        'curl -d data https://example.invalid/upload; rg /v1/memories'):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard(command), '')
+        for client in ('curl -XPOST', 'wget --method=POST', 'http POST', 'https POST',
+                       'fetch', 'Invoke-RestMethod -Method Post', 'Invoke-WebRequest',
+                       'nc 127.0.0.1 15169', 'python3'):
+            for wrapper in ('', 'env ', 'sudo -u root ', 'timeout 5 '):
+                command = 'rg /v1/memories | xargs -r -n 1 ' + wrapper + client
                 with self.subTest(command=command):
                     self.assert_denied(self.guard(command))
         self.assertEqual(self.calls, [])
@@ -538,8 +591,7 @@ class WriteGuard(RuntimeFixture):
     def test_literal_nonmemory_commands_are_allowed(self):
         for command in ('curl https://example.invalid/health',
                         'wget https://example.invalid/file.txt',
-                        'python -B scripts/validate_plugin.py',
-                        'python3 -c \'print("/v1/health", {})\''):
+                        'python -B scripts/validate_plugin.py'):
             with self.subTest(command=command):
                 self.assertEqual(self.guard(command), '')
         self.assertEqual(self.calls, [])
