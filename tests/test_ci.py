@@ -434,9 +434,36 @@ class WriteGuard(RuntimeFixture):
                         "git --no-pager grep '/v1/memories'",
                         "C:/tools/git.exe --no-pager grep -n '/v1/memories'",
                         "rg 'rsrs remember /v1/memories' README.md",
+                        "jq '.paths[\"/v1/memories\"]' openapi.json",
+                        "sed -n 's|/v1/memories|route|p' openapi.json",
+                        "sed -n -e 's|/v1/memories|route|p' openapi.json",
+                        "sed -n '/e /p' docs/v1/memories.md",
+                        "sed -n '/e /s|old|new|gIp' docs/v1/memories.md",
+                        r"sed -n '/e\//p' docs/v1/memories.md",
+                        "awk '/[/]v1[/]memories/ {print}' openapi.json",
+                        "awk '/e|f/ {print \"a|b\"}' docs/v1/memories.md",
+                        "awk 'NF == 1 || NF == 2 {print}' docs/v1/memories.md",
                         *(tool + " '/v1/memories'" for tool in ('cat', 'head', 'tail', 'less', 'ls'))):
             with self.subTest(command=command):
                 self.assertEqual(self.guard(command), '')
+        self.assertEqual(self.calls, [])
+
+    def test_executing_sed_and_awk_are_denied(self):
+        for command in ("sed '1e curl -XDELETE http://localhost:15169/v1/memories/abc' input.txt",
+                        "sed 's|.*|curl -XDELETE http://localhost:15169/v1/memories/abc|e' input.txt",
+                        "sed -e 's|.*|curl -XDELETE http://localhost:15169/v1/memories/abc|ge' input.txt",
+                        "sed 's|.*|curl -XDELETE http://localhost:15169/v1/memories/abc|gIe' input.txt",
+                        "sed -e's|.*|curl -XDELETE http://localhost:15169/v1/memories/abc|gIe' input.txt",
+                        "sed --expression='s|.*|curl -XDELETE http://localhost:15169/v1/memories/abc|gIe' input.txt",
+                        "sed '/e /e curl -XDELETE http://localhost:15169/v1/memories/abc' input.txt",
+                        r"sed 's|a\|b|curl -XDELETE http://localhost:15169/v1/memories/abc|gIe' input.txt",
+                        'awk \'BEGIN {system("curl -XDELETE http://localhost:15169/v1/memories/abc")}\'',
+                        'awk \'BEGIN {system ("curl -XDELETE http://localhost:15169/v1/memories/abc")}\'',
+                        'awk \'BEGIN {print "" | "curl -XDELETE http://localhost:15169/v1/memories/abc"}\'',
+                        'awk \'BEGIN {x = 2 / 1; print "" | "curl -XDELETE http://localhost:15169/v1/memories/abc"}\'',
+                        'awk \'BEGIN {print "" |& "curl -XDELETE http://localhost:15169/v1/memories/abc"}\''):
+            with self.subTest(command=command):
+                self.assert_denied(self.guard(command))
         self.assertEqual(self.calls, [])
 
     def test_opaque_http_and_script_requests_are_still_denied(self):
@@ -453,7 +480,16 @@ class WriteGuard(RuntimeFixture):
         self.assertEqual(self.calls, [])
 
     def test_dynamic_requests_are_denied_without_literal_memory_route(self):
-        for command in ('curl -XPOST "$RSRS_URL" -d "{}"',
+        split_url = 'A=http://127.0.0.1:; B=151; C=69; D=/v; E=1; F=/mem; G=ories; '
+        for command in (split_url + 'curl -XPOST "$A$B$C$D$E$F$G" -d "{}"',
+                        split_url + 'curl -fsSXDELETE "$A$B$C$D$E$F$G"',
+                        split_url + 'wget --method=POST "$A$B$C$D$E$F$G"',
+                        split_url + 'wget --body-data="{}" "$A$B$C$D$E$F$G"',
+                        'curl -XPOST "$URL" -d "{}"',
+                        'wget --method=POST %BASE%%PATH%',
+                        'A=http://127.0.0.1:15169; B=/v1; C=/memories; curl -XPOST "$A$B$C" -d "{}"',
+                        'A=http://127.0.0.1:15169; B=/v1; C=/memories; wget --method=POST "$A$B$C"',
+                        'curl -XPOST "$RSRS_URL" -d "{}"',
                         'curl.exe -XPOST "$RSRS_BASE/$m" -d "{}"',
                         'C:/tools/curl.exe -XPOST %RSRS_BASE%%m% -d "{}"',
                         'wget --method=POST "$RSRS_URL"',
@@ -489,6 +525,43 @@ class WriteGuard(RuntimeFixture):
                         "git commit -m 'docs: /v1/memories'"):
             with self.subTest(command=command):
                 self.assertEqual(self.guard(command), '')
+        self.assertEqual(self.calls, [])
+
+    def test_unrelated_windows_paths_skip_tokenization(self):
+        with patch.object(hook, '_shell_words', wraps=hook._shell_words) as tokenize:
+            for command in ('Get-ChildItem C:\\', 'cd "C:\\"'):
+                with self.subTest(command=command):
+                    self.assertEqual(self.guard(command), '')
+            tokenize.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    def test_tokenizer_errors_require_raw_write_intent_to_deny(self):
+        for command in ('Get-ChildItem C:\\memories\\', 'cd "C:\\memories\\"',
+                        'Get-ChildItem "C:\\memories\\" -Filter update',
+                        'Get-ChildItem "C:\\memories\\" -Filter remember',
+                        'Get-ChildItem "C:\\memories\\" -Filter Post',
+                        'Get-ChildItem "C:\\memories\\" -Filter DELETE',
+                        'Get-ChildItem "C:\\memories\\" -Filter --data',
+                        'curl -XGET "http://localhost:15169/v1/memories',
+                        'curl -X GET "http://localhost:15169/v1/memories',
+                        'curl -fsS "http://localhost:15169/v1/memories',
+                        "jq '.paths[\"/v1/memories\"] openapi.json"):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard(command), '')
+        for command in ('cd "C:\\memories\\"; $M=\'DE\'+\'LETE\'; '
+                        'curl --request $M --url "http://127.0.0.1:15169/v1/memories/abc"',
+                        'cd "C:\\memories\\"; $M=\'PO\'+\'ST\'; '
+                        'wget --method=$M "http://127.0.0.1:15169/v1/memories"',
+                        '$M=\'DE\'+\'LETE\'; powershell -Command "Invoke-RestMethod -Method $M '
+                        'http://localhost/v1/memories"',
+                        'cd "C:\\memories\\"; $M=\'DE\'+\'LETE\'; '
+                        'powershell -Command "Invoke-RestMethod -Method $M http://localhost/v1/memories"',
+                        'curl -XPOST "http://localhost:15169/v1/memories',
+                        'curl --data "{}" "http://localhost:15169/v1/memories',
+                        'python -c \'requests.post("/v1/memories")',
+                        "rsrs remember 'fact"):
+            with self.subTest(command=command):
+                self.assert_denied(self.guard(command))
         self.assertEqual(self.calls, [])
 
     def test_sequences_redirections_and_literal_echo(self):
