@@ -222,6 +222,11 @@ class RuntimeHooks(RuntimeFixture):
         self.assertIn('respire memory discipline', output)
         self.assertEqual([path for _, path, _, _ in self.calls], ['/v1/health'])
 
+    def test_session_rules_include_shared_store_policy(self):
+        for guidance in (self.call(event='SessionStart'), hook.STORE_PENDING, hook.STORE_NUDGE):
+            self.assertEqual(guidance.count(hook.STORE_OPERATIONS), 1)
+        self.assertIn('any merge ONLY AFTER reading', hook.STORE_OPERATIONS)
+
     def test_session_auth_error_is_explicit(self):
         self.responses['GET', '/v1/health'] = (401, {})
         output = self.call(event='SessionStart')
@@ -448,6 +453,24 @@ class WriteGuard(RuntimeFixture):
                 self.assertEqual(self.guard(command), '')
         self.assertEqual(self.calls, [])
 
+    def test_runtime_route_mentions_without_writers_are_allowed(self):
+        for command in ('git log -S /v1/memories', 'git show HEAD -- /v1/memories',
+                        'git diff -- /v1/memories', 'npm test -- /v1/memories',
+                        'echo /v1/memories', 'printf /v1/memories'):
+            with self.subTest(command=command):
+                self.assertEqual(self.guard(command), '')
+        self.assertEqual(self.calls, [])
+
+    def test_runtime_route_network_and_executor_sinks_are_denied(self):
+        for sink in ('nc', 'ncat', 'netcat', 'socat', 'xargs'):
+            for command in (sink + ' http://127.0.0.1:15169/v1/memories',
+                            'printf "POST /v1/memories HTTP/1.1" | ' + sink + ' 127.0.0.1 15169',
+                            'echo /v1/memories | cat | ' + sink + ' 127.0.0.1 15169',
+                            'printf /v1/health | C:/tools/' + sink + '.exe 127.0.0.1 15169'):
+                with self.subTest(command=command):
+                    self.assert_denied(self.guard(command))
+        self.assertEqual(self.calls, [])
+
     def test_executing_sed_and_awk_are_denied(self):
         for command in ("sed '1e curl -XDELETE http://localhost:15169/v1/memories/abc' input.txt",
                         "sed 's|.*|curl -XDELETE http://localhost:15169/v1/memories/abc|e' input.txt",
@@ -467,7 +490,8 @@ class WriteGuard(RuntimeFixture):
         self.assertEqual(self.calls, [])
 
     def test_opaque_http_and_script_requests_are_still_denied(self):
-        for tool in ('wget', 'http', 'fetch', 'python', 'node', 'powershell', 'bash'):
+        for tool in ('wget', 'http', 'https', 'fetch', 'python', 'node', 'powershell', 'bash',
+                     'Invoke-RestMethod', 'Invoke-WebRequest'):
             with self.subTest(tool=tool):
                 self.assert_denied(self.guard(tool + " '" + self.url + "/v1/memories'"))
         for command in ('rg "$(' + self.command() + ')" README.md',
