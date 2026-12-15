@@ -52,9 +52,9 @@ def verify_zip(data: bytes, tag: str, sha: str) -> None:
         if len(entries) != 1 or ('version' in entries[0] and entries[0]['version'] != tag) or entries[0].get('source') != './':
             raise ValueError('Marketplace entry does not match plugin version/layout')
         hook = archive.read('hooks/respire.py').decode()
-        if not re.search(r'^VERSION = "' + re.escape(tag) + r'"$', hook, re.M):
+        if not re.search(r'^VERSION = "' + re.escape(tag) + r'"\r?$', hook, re.M):
             raise ValueError('Tag does not match hook VERSION')
-        for required in ('hooks/hooks.json', 'LICENSE', 'README.md', 'skills/respire/SKILL.md'):
+        for required in ('hooks/hooks.json', 'hooks/respire_runtime.py', 'LICENSE', 'README.md', 'skills/respire/SKILL.md'):
             archive.read(required)
 
 
@@ -110,11 +110,9 @@ Source commit: {sha}
 
 The ZIP contains only committed files from this exact tag/commit; its comment records the SHA. Recovery never packages the current main in place of an older tag.
 
-Install: extract the ZIP and use `dim plugin install <plugin directory>`, or import it in Dim Desktop. The engine is installed separately with `npm i -g rsrs-cli@latest`.
+Install: extract the ZIP and use `dim plugin install <plugin directory>`, or import it in Dim Desktop. Start and unlock the intended Runtime profile separately; the bundled Python RuntimeClient uses authenticated /v1 HTTP requests without spawning an engine.
 
-Verification: CI runs package validation and isolated credential-guard tests with temporary stub engines, including a required normal-input positive control and a dead-stub negative control. No real rsrs engine, user database or host installation is used. CI tests the workflow revision; recovery packages an existing tag without executing that tag's code.
-
-The original 0.5.6 source received independent Linux credential isolation verification: 15 passing assertions and an intentionally dead stub producing 12 failures. Version 0.5.6 is already published and must not be replaced. The original full real-engine suite and author-reported baseline failures were not independently reproduced. New CI runs only portable temporary-stub checks; real-host event dispatch, GUI and installed interpreter fallback are not established by these fixtures. Credential detection remains heuristic.
+Verification: CI runs package validation, isolated loopback Runtime HTTP fixtures and release-policy tests. Fixtures require successful ordinary recall and check that credential inputs make zero HTTP requests. No user database or real host installation is used. CI tests the workflow revision; recovery packages an existing tag without executing that tag's code. Real-host event dispatch, GUI and installed interpreter selection require host acceptance. Credential detection remains heuristic.
 
 sha256 {digest}
 '''
