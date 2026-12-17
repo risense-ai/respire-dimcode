@@ -224,16 +224,16 @@ class RuntimeClient:
             if not 200 <= response.status < 300:
                 problem = None
                 if response.status in (422, 503) and "json" in (response.getheader("Content-Type") or "").lower():
-                    try:
-                        raw = response.read(65536)
-                        if raw:
+                    raw = response.read(65536)
+                    if raw:
+                        try:
                             parsed = json.loads(raw)
                             if isinstance(parsed, dict):
                                 problem = parsed
-                    except Exception:
-                        problem = None
+                        except (ValueError, UnicodeError):
+                            problem = None
                 problem_code = problem.get("code") if isinstance(problem, dict) and isinstance(problem.get("code"), str) else ""
-                code = problem_code if (response.status == 422 and problem_code) else "http_error"
+                code = problem_code if (response.status in (422, 503) and problem_code) else "http_error"
                 msg = (
                     "{} (HTTP {})".format(problem_code, response.status)
                     if problem_code in ("candidate_review_required", "index_pending")
