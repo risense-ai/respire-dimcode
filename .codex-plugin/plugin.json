@@ -1,6 +1,6 @@
 {
   "name": "respire",
-  "version": "0.5.18",
+  "version": "0.5.19",
   "description": "respire memory for Dim through the Respire Runtime /v1 API: automatic title-tier recall, prefix-requested storage and guarded writes. Start and unlock the intended Runtime profile separately; the plugin does not install or spawn an engine.",
   "author": "risense-ai",
   "homepage": "https://github.com/risense-ai/respire-dimcode",
