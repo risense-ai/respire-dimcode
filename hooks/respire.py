@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from respire_runtime import RuntimeClient, contains_secret
 
-VERSION = "0.5.19"
+VERSION = "0.5.20"
 
 # Keep discovery and recall within the host's 20-second hook window.
 RECALL_T = 14
